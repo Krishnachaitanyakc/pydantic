@@ -292,4 +292,12 @@ impl TypeSerializer for ModelSerializer {
     fn retry_with_lax_check(&self) -> bool {
         true
     }
+
+    fn check_compatible(&self, value: &Bound<'_, PyAny>, state: &SerializationState<'_>) -> PyResult<bool> {
+        if self.root_model {
+            self.allow_value_root_model(value, state.check)
+        } else {
+            self.allow_value(value, state.check)
+        }
+    }
 }

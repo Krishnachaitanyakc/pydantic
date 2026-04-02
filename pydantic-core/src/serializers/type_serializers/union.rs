@@ -196,6 +196,30 @@ impl TypeSerializer for TaggedUnionSerializer {
         serializer: S,
         state: &mut SerializationState<'py>,
     ) -> Result<S::Ok, S::Error> {
+        // Fast path: when the discriminator lookup succeeds and a lightweight type-check
+        // confirms that the value is compatible with the matched variant, serialize
+        // directly via serde_serialize — avoiding the intermediate to_python step and the
+        // resulting double traversal of the data.
+        if let Some(tag) = self.get_discriminator_value(value)
+            && let Some(&serializer_index) = self.lookup.get(&tag).map_err(serde::ser::Error::custom)?
+        {
+            let choice = &self.choices.choices[serializer_index];
+
+            // Run the same strict/lax check that tagged_union_serialize would use,
+            // but without performing a full to_python serialization.
+            let compatible = {
+                let scoped = scoped_check_level(state, initial_check_level(state));
+                TypeSerializer::check_compatible(choice.as_ref(), value, &scoped).map_err(serde::ser::Error::custom)?
+            };
+
+            if compatible {
+                return choice.serde_serialize(value, serializer, state);
+            }
+        }
+
+        // Slow path: discriminator lookup failed or the value was not compatible with the
+        // matched variant. Fall back to the existing to_python probe + infer_serialize,
+        // which preserves left-to-right variant scanning and error recovery.
         match self.tagged_union_serialize(
             value,
             |comb_serializer, state| comb_serializer.to_python(value, state),

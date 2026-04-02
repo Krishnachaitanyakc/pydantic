@@ -116,4 +116,9 @@ impl TypeSerializer for DefinitionRefSerializer {
             .retry_with_lax_check
             .get_or_init(|| self.definition.read(|s| s.unwrap().retry_with_lax_check()), &false)
     }
+
+    fn check_compatible(&self, value: &Bound<'_, PyAny>, state: &SerializationState<'_>) -> PyResult<bool> {
+        self.definition
+            .read(|s| TypeSerializer::check_compatible(&**s.unwrap(), value, state))
+    }
 }

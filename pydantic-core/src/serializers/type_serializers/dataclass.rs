@@ -206,6 +206,10 @@ impl TypeSerializer for DataclassSerializer {
     fn retry_with_lax_check(&self) -> bool {
         true
     }
+
+    fn check_compatible(&self, value: &Bound<'_, PyAny>, state: &SerializationState<'_>) -> PyResult<bool> {
+        self.allow_value(value, state)
+    }
 }
 
 fn known_dataclass_iter<'a, 'py>(

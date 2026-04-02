@@ -434,6 +434,22 @@ pub(crate) trait TypeSerializer: Send + Sync + Debug {
         false
     }
 
+    /// Lightweight compatibility check used by tagged union serializers to gate the
+    /// `serde_serialize` fast path. Returns `true` if the value is compatible with this
+    /// serializer at the current check level (`state.check`).
+    ///
+    /// This must be cheaper than a full `to_python` call — ideally O(1). The default
+    /// returns `false` (opt out of the fast path). Model and dataclass serializers
+    /// override this to perform the same type-identity / isinstance check that
+    /// `to_python` would do, without recursively serializing nested data.
+    ///
+    /// Returning `false` is always safe — it just forces the slow path through
+    /// `tagged_union_serialize` which preserves full error recovery. Returning `true`
+    /// commits to the matched variant's `serde_serialize` with no fallback on error.
+    fn check_compatible(&self, _value: &Bound<'_, PyAny>, _state: &SerializationState<'_>) -> PyResult<bool> {
+        Ok(false)
+    }
+
     fn get_default(&self, _py: Python) -> PyResult<Option<Py<PyAny>>> {
         Ok(None)
     }

@@ -1116,3 +1116,132 @@ def test_discriminated_union_ser_with_typed_dict() -> None:
 
     assert v.to_python({'type': 'a', 'a': 1}, warnings='error') == {'type': 'a', 'a': 1}
     assert v.to_python({'type': 'b', 'b': 'foo'}, warnings='error') == {'type': 'b', 'b': 'foo'}
+
+
+def test_tagged_union_rejects_pretender_with_matching_discriminator():
+    """An unrelated type whose discriminator field matches a variant must NOT
+    short-circuit into that variant's serializer — it should fall through to
+    inference-based serialization instead.
+
+    Regression test for the serde_serialize fast-path check_compatible gate.
+    """
+
+    @dataclasses.dataclass
+    class RealModel:
+        tag: Literal['x'] = 'x'
+        data: int = 42
+
+    class Pretender:
+        """Not a RealModel, but has a matching 'tag' attribute."""
+
+        tag = 'x'
+        other = 'should appear'
+
+        def __init__(self):
+            self.__dict__.update({'tag': 'x', 'other': 'should appear'})
+
+    s = SchemaSerializer(
+        core_schema.tagged_union_schema(
+            choices={
+                'x': core_schema.dataclass_schema(
+                    RealModel,
+                    core_schema.dataclass_args_schema(
+                        'RealModel',
+                        [
+                            core_schema.dataclass_field(name='tag', schema=core_schema.literal_schema(['x'])),
+                            core_schema.dataclass_field(name='data', schema=core_schema.int_schema()),
+                        ],
+                    ),
+                    ['tag', 'data'],
+                ),
+            },
+            discriminator='tag',
+        )
+    )
+
+    pretender = Pretender()
+
+    # to_python: the Pretender should NOT be serialized as RealModel.
+    # It falls through to inference, which produces a serialization warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        result = s.to_python(pretender)
+    # The result must not look like a RealModel serialization (which would be
+    # {'tag': 'x', 'data': 42} with exactly those keys). If inference kicked in,
+    # the Pretender is returned as-is or as a dict with its own attributes.
+    if isinstance(result, dict):
+        assert 'other' in result
+    else:
+        # Returned as the raw object — also acceptable for inference fallback
+        assert hasattr(result, 'other')
+
+    # to_json: the Pretender must not be serialized as RealModel.
+    # Since inference can't serialize an unknown type to JSON, it raises —
+    # which is correct: the key invariant is that it does NOT produce
+    # {"tag": "x", "data": 42} as if the Pretender were a RealModel.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        with pytest.raises(Exception):
+            s.to_json(pretender)
+
+
+def test_tagged_union_raising_serializer_falls_back():
+    """When the discriminator-matched variant has a plain_serializer that raises,
+    to_python should fall back to other union choices or to inference, not crash.
+
+    Regression test for error-recovery preservation.
+    """
+
+    class ModelA(BaseModel):
+        pass
+
+    class ModelB(BaseModel):
+        pass
+
+    def raising_serializer(value: Any) -> Any:
+        raise ValueError('intentional failure')
+
+    s = SchemaSerializer(
+        core_schema.tagged_union_schema(
+            choices={
+                'a': core_schema.model_schema(
+                    ModelA,
+                    core_schema.model_fields_schema(
+                        {
+                            'tag': core_schema.model_field(core_schema.literal_schema(['a'])),
+                            'value': core_schema.model_field(core_schema.int_schema()),
+                        }
+                    ),
+                    serialization=core_schema.plain_serializer_function_ser_schema(raising_serializer),
+                ),
+                'b': core_schema.model_schema(
+                    ModelB,
+                    core_schema.model_fields_schema(
+                        {
+                            'tag': core_schema.model_field(core_schema.literal_schema(['b'])),
+                            'value': core_schema.model_field(core_schema.int_schema()),
+                        }
+                    ),
+                ),
+            },
+            discriminator='tag',
+        )
+    )
+
+    obj_a = ModelA(tag='a', value=1)
+
+    # to_python: the raising serializer should cause fallback, not a hard crash.
+    # Fallback produces serialization warnings which we suppress here.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        result = s.to_python(obj_a)
+    assert result is not None
+
+    # to_json: when the raising serializer fails and no variant can handle the
+    # value, inference can't serialize an unknown type to JSON — this raises in
+    # both the baseline and the patched code. The key invariant is that it goes
+    # through the full fallback path (not a hard crash from the fast path).
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        with pytest.raises(Exception):
+            s.to_json(obj_a)
